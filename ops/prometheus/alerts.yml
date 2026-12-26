@@ -1,0 +1,68 @@
+groups:
+  - name: api
+    rules:
+      - alert: ApiDown
+        expr: up{job="api"} == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations: { summary: "API scrape target is down" }
+      - alert: HighErrorRate
+        expr: job:http_requests:error_ratio_5m{job="api"} > 0.02
+        for: 5m
+        labels: { severity: critical }
+        annotations: { summary: "More than 2% of API requests return 5xx" }
+      - alert: HighP99Latency
+        expr: route:http_request_duration_seconds:p99_5m > 1
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: "p99 latency above 1 s on {{ $labels.route }}" }
+      - alert: DependencyDown
+        expr: min by (dependency) (dependency_up) == 0
+        for: 30m
+        labels: { severity: warning }
+        annotations: { summary: "{{ $labels.dependency }} has been failing for 30 minutes" }
+      - alert: ApiNotReady
+        expr: max_over_time(dependency_up{job="api",dependency="postgres"}[5m]) == 0
+        for: 5m
+        labels: { severity: critical }
+        annotations: { summary: "API readiness is failing: Postgres unreachable" }
+  - name: worker
+    rules:
+      - alert: WorkerDown
+        expr: up{job="worker"} == 0
+        for: 5m
+        labels: { severity: critical }
+        annotations: { summary: "Worker is down: no agent decision reaches the ERP" }
+      - alert: WorkerStalled
+        expr: time() - worker_last_loop_timestamp_seconds{job="worker"} > 120
+        for: 2m
+        labels: { severity: critical }
+        annotations: { summary: "Worker has not polled for over two minutes" }
+      - alert: QueueBacklog
+        expr: decision_backlog{job="worker",state="queued"} > 500
+        for: 15m
+        labels: { severity: warning }
+        annotations: { summary: "Over 500 decisions have waited 15 minutes to post; add workers or check the ERP" }
+      - alert: ErpUnreachable
+        expr: max_over_time(dependency_up{job="worker",dependency="erp"}[5m]) == 0
+        for: 5m
+        labels: { severity: critical }
+        annotations: { summary: "Every ERP call for 5 minutes has failed; decisions are queuing" }
+      - alert: DecisionsFailed
+        expr: increase(decisions_failed_total{job="worker"}[1h]) > 0
+        labels: { severity: warning }
+        annotations: { summary: "A decision was given up on; open it in /v1/decisions?status=failed" }
+      - alert: DiscrepanciesOpen
+        expr: decision_backlog{job="worker",state="open_discrepancies"} > 0
+        for: 1h
+        labels: { severity: warning }
+        annotations: { summary: "The ledger and the ERP disagree on {{ $value }} records for over an hour" }
+      - alert: ReconcileStale
+        expr: time() - reconcile_last_run_timestamp_seconds{job="worker"} > 900
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "No reconciliation has finished for 15 minutes" }
+      - alert: UnknownExternalId
+        expr: increase(reconcile_findings_total{kind="unknown_external_id"}[1h]) > 0
+        labels: { severity: critical }
+        annotations: { summary: "The ERP has a record with our externalId that the ledger lacks; was an old backup restored?" }

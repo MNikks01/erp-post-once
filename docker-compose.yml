@@ -1,0 +1,74 @@
+x-app: &app
+  build: .
+  image: erp-post-once:${GIT_SHA:-dev}
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  stop_grace_period: 25s
+  depends_on:
+    postgres: { condition: service_healthy }
+    mock-erp: { condition: service_healthy }
+  environment: &env
+    DATABASE_URL: postgres://erp:${POSTGRES_PASSWORD}@postgres:5432/erp
+    ERP_URL: ${ERP_URL:-http://mock-erp:4000}
+    ERP_TOKEN: ${ERP_TOKEN:?set ERP_TOKEN in .env}
+    ERP_TIMEOUT_MS: ${ERP_TIMEOUT_MS:-10000}
+    AUTO_APPROVE_LIMIT_MINOR: ${AUTO_APPROVE_LIMIT_MINOR:-5000000}
+    RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-600}
+    SUBMIT_RATE_LIMIT_PER_MINUTE: ${SUBMIT_RATE_LIMIT_PER_MINUTE:-120}
+    WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-8}
+    RECONCILE_INTERVAL_MS: ${RECONCILE_INTERVAL_MS:-60000}
+    CORS_ORIGINS: ${CORS_ORIGINS:-}
+    SENTRY_DSN: ${SENTRY_DSN:-}
+    APP_ENV: ${APP_ENV:-development}
+    GIT_SHA: ${GIT_SHA:-}
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: erp
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: erp
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U erp"]
+      interval: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # Stand-in for NetSuite or SAP, with fault injection. Point ERP_URL at a real ERP adapter and drop this service.
+  mock-erp:
+    <<: *app
+    depends_on: {}
+    command: ["node", "dist/mock-erp/server.js"]
+    environment:
+      PORT: "4000"
+      ERP_TOKEN: ${ERP_TOKEN:?set ERP_TOKEN in .env}
+      ERP_ADMIN_TOKEN: ${ERP_ADMIN_TOKEN:?set ERP_ADMIN_TOKEN in .env}
+    ports: ["${ERP_PORT:-4000}:4000"]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:4000/healthz"]
+      interval: 5s
+
+  api:
+    <<: *app
+    ports: ["${API_PORT:-3000}:3000"]
+
+  worker:
+    <<: *app
+    command: ["node", "dist/worker.js"]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9091/healthz"]
+      interval: 30s
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    profiles: [monitoring]
+    volumes: ["./ops/prometheus:/etc/prometheus:ro"]
+    ports: ["9090:9090"]
+    depends_on: [api, worker]
+
+volumes:
+  pgdata:
